@@ -1,0 +1,2 @@
+{"name":"ketaki","version":"0.1.0","private":true,"type":"module","license":"MIT",
+"scripts":{"test":"node --test","start":"python3 -m http.server 8080","attack":"node cli/run.mjs","recompute":"node cli/recompute.mjs"}}
