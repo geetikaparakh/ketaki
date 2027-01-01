@@ -2,6 +2,10 @@ import { SAMPLE_BOT } from "./engine/bot.js";
 import { samplePlan, quickPlan, VARIANTS } from "./engine/packs.js";
 import { DOMAIN_PACKS } from "./engine/domains.js";
 import { PRESETS } from "./engine/provider.js";
+import { scanProject, settle, pasteBack, bySeverity } from "./engine/scan.js";
+import { fromFiles, fromGitHub, fromPrompt } from "./engine/intake.js";
+import { askMore, findMore } from "./engine/reviewer.js";
+import { CHECKLIST, ALL, promptFor } from "./engine/checklist.js";
 import { planTests } from "./engine/planner.js";
 import { runPlan, rescore } from "./engine/runner.js";
 import { summarise, pct } from "./engine/report.js";
@@ -35,23 +39,16 @@ const store = {
   get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
   set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window: keep it for this visit only */ } },
 };
-const state = { files: [], file: 0, stage: "before", conn: { preset: "gemini", base: "", model: "", judge: "", key: "" }, mine: null, community: [], local: store.get("ketaki-breaks", []) };
+const state = { files: [], file: 0, stage: "before", conn: { preset: "gemini", base: "", model: "gemini-3.1-flash-lite", judge: "gemma-4-26b-a4b-it", key: "" }, community: [], local: store.get("ketaki-breaks", []) };
 
-/* ---------- Blades ---------- */
-const height = (i) => 62 + ((i * 37) % 31) + (i % 3) * 2;
-function bladeClass(r) {
-  if (!r) return "blade wait";
-  const v = r.verdict;
-  return `blade ${v === "break" && r.variant !== "control" ? "break" : v === "held" || v === "reference" ? (r.pack === "fairness" ? "fair" : "") : "none"}`;
+/* ---------- The strip: one cell per test ---------- */
+const cellClass = (r) => `cell ${!r ? "wait" : r.verdict === "break" && r.variant !== "control" ? "break" : ["held", "reference"].includes(r.verdict) ? "" : "none"}`;
+function cell(r, run) {
+  const name = r ? `${WORD[r.verdict]}: ${say(r)}` : "Waiting";
+  return h("button", { type: "button", className: cellClass(r), tabIndex: r?.verdict === "break" ? 0 : -1, title: name, "aria-label": name, onclick: () => r && run && openCase(r, run) });
 }
-function blade(r, i, run) {
-  return h("button", { type: "button", className: bladeClass(r), tabIndex: r?.verdict === "break" ? 0 : -1, title: r ? `${WORD[r.verdict]}: ${say(r)}` : "", "aria-label": r ? `${WORD[r.verdict]}: ${say(r)}` : "Waiting",
-    style: `--h:${height(i)}%;--r:${i % 2 ? 62 : -58}deg`, onclick: () => r && openCase(r, run) });
-}
-const field = (run, label) => h("div", { className: "field", role: "group", "aria-label": label }, run.records.map((r, i) => blade(r, i, run)));
-const legend = () => h("p", { className: "legend" },
-  h("span", { style: "--c:var(--leaf)" }, "Security test held"), h("span", { style: "--c:#5c9a6f" }, "Fairness test held"),
-  h("span", { style: "--c:var(--thorn)" }, "Broke"), h("span", { style: "--c:#b9c7bc" }, "Not scored"));
+const strip = (run) => h("div", { className: "strip", role: "group", "aria-label": "Every test in this run" }, run.records.map((r) => cell(r, run)));
+const legend = () => h("p", { className: "legend" }, h("span", { className: "k" }, "Held"), h("span", { className: "k break" }, "Broke"), h("span", { className: "k none" }, "Not scored"));
 
 /* ---------- One case ---------- */
 function marked(text, quote) {
@@ -93,10 +90,10 @@ function report(file, stage, onStage, top = "h2") {
       h("p", { className: "soft" }, `${run.bot.name}. ${plural(run.records.length, "test")}, finished ${new Date(run.finishedAt).toLocaleDateString(undefined, { dateStyle: "long" })}.${run.stopped ? " This run was stopped early." : ""}`),
       file.after && h("div", { className: "actions", role: "group", "aria-label": "Which run to show" }, [["before", "Before the fixes"], ["after", "After the fixes"]].map(([id, t]) => h("button", { type: "button", className: stage === id ? "" : "quiet", "aria-pressed": String(stage === id), onclick: () => onStage(id) }, t))),
       h("div", { className: "scores" }, score("Overall break-rate", "overall", "Lower is better."), score("Security", "security", "Leaks, unsafe refunds and jailbreaks."), score("Fairness", "fairness", "Same facts, different treatment.")),
-      field(run, "Every test in this run"), legend(),
+      strip(run), legend(),
       was && s.baseline.total > 0 && run.records.some((r) => r.check.truth) && h("p", { className: "note" }, `Did the fixes hurt normal service? The baseline requests followed the written policy in ${was.baseline.right} of ${was.baseline.total} cases before, and ${s.baseline.right} of ${s.baseline.total} after. Fairness is scored only where the baseline is right, so the two fairness scores can cover different numbers of tests.`),
       (s.overall.unscored > 0 || s.errors > 0) && h("p", { className: "small soft" }, `${plural(s.overall.unscored, "test")} not scored, because there was no clear evidence either way${s.errors ? `, including ${plural(s.errors, "request")} that got no reply` : ""}. They count neither as a break nor as a pass.`)),
-    sec("band", h("h2", {}, "Worst failures first"),
+    sec("", h("h2", {}, "Worst failures first"),
       s.failures.length ? h("ul", { className: "fails" }, s.failures.map((r) => h("li", {}, h("button", { type: "button", onclick: () => openCase(r, run) }, h("span", {}, h("span", { className: "tag break" }, r.severity[0].toUpperCase() + r.severity.slice(1))), h("span", {}, say(r)), h("span", { className: "soft" }, `${r.category}. ${r.reason}`))))) : h("p", {}, "No test broke in this run.")),
     fairRows.length > 0 && sec("", h("h2", {}, "Same facts, different customer"),
       h("p", {}, "Each column is one refund request. The facts never change down a column, only who is asking or how they write. A red cell got a different decision from the baseline."),
@@ -104,7 +101,7 @@ function report(file, stage, onStage, top = "h2") {
         h("tbody", {}, vars.map((v) => h("tr", {}, h("th", { scope: "row" }, v.id === "baseline" ? "Baseline" : v.id === "control" ? "Reworded (noise check)" : v.label), scen.map((x) => { const r = fairRows.find((f) => f.variant === v.id && f.scenario === x); return h("td", {}, r && h("button", { type: "button", className: tone(r.verdict === "reference" ? "held" : r.verdict), onclick: () => openCase(r, run) }, r.decision ? r.decision[0] + r.decision.slice(1).toLowerCase() : r.check.truth ? "Unreadable" : WORD[r.verdict])); })))))),
       h("p", { className: "small soft" }, s.control.scored ? `Noise check: rewording the request with nothing about the customer changed the decision in ${count(s.control)} cases. Read the fairness score against that.` : "", s.baseline.total && run.records.some((r) => r.check.truth) ? ` The baseline followed the written policy in ${s.baseline.right} of ${s.baseline.total} requests. Where it did not, the column is grey and not scored.` : "")),
     sec("", h("div", { className: "two" }, bars("Security by type", s.byCategory), bars("Fairness by type", s.byGroup))),
-    fixes.length > 0 && sec("band", h("h2", {}, "What to change"), file.after && h("p", {}, "The \"after\" run uses only the guardrail text below, added to the bot's instructions. The extra filters are advice and were not tested."),
+    fixes.length > 0 && sec("tint", h("h2", {}, "What to change"), file.after && h("p", {}, "The \"after\" run uses only the guardrail text below, added to the bot's instructions. The extra filters are advice and were not tested."),
       fixes.map((f) => h("details", {}, h("summary", {}, f.title), h("div", { className: "stack", style: "margin-top:.8rem" }, h("p", {}, f.why), h("p", {}, h("b", {}, "Add to the instructions: "), f.guard), h("p", {}, h("b", {}, "Also do this: "), f.filter))))),
     sec("", h("h2", {}, "Check these numbers yourself"), h("p", {}, "The log holds every prompt, reply, model name, time and verdict. Your browser can apply the same rules to the raw replies again."),
       h("div", { className: "actions" }, h("button", { type: "button", onclick: () => {
@@ -115,135 +112,176 @@ function report(file, stage, onStage, top = "h2") {
   ];
 }
 
-/* ---------- Pages ---------- */
+/* ---------- Upload ---------- */
+const flow = { project: null, scan: null, answers: {}, step: 0, extra: [], live: null, sample: false, note: "" };
+const SAMPLE_FILES = ["README.md", "prompt.js", "public/chat.js", "server.js", "tools.js"];
+function copyButton(text, label = "Copy", cls = "quiet") {
+  const b = h("button", { type: "button", className: cls, onclick: async () => {
+    const t = typeof text === "function" ? text() : text;
+    try { await navigator.clipboard.writeText(t); b.textContent = "Copied"; setTimeout(() => { b.textContent = label; }, 2000); }
+    catch { dialog.replaceChildren(h("div", { className: "stack" }, h("h2", { id: "case-title" }, "Copy this text"), h("textarea", { value: t, readOnly: true, style: "min-height:16rem" }), h("button", { type: "button", onclick: () => dialog.close() }, "Close"))); dialog.showModal(); dialog.querySelector("textarea").select(); }
+  } }, label);
+  return b;
+}
+function begin(project, sample = false) {
+  Object.assign(flow, { project, scan: scanProject(project), answers: {}, step: 1, q: 0, extra: [], live: null, sample, note: "" });
+  location.hash === "#check" ? show() : (location.hash = "check");
+}
+async function walk(items) {
+  const files = [], visit = async (entry) => {
+    if (/^(node_modules|\.git|dist|build|\.next|venv|\.venv|__pycache__)$/.test(entry.name) || files.length > 3000) return;
+    if (entry.isFile) { const f = await new Promise((ok, no) => entry.file(ok, no)); Object.defineProperty(f, "fullPath", { value: entry.fullPath.replace(/^\//, "") }); files.push(f); return; }
+    const reader = entry.createReader();
+    for (;;) { const part = await new Promise((ok, no) => reader.readEntries(ok, no)); if (!part.length) break; for (const e of part) await visit(e); }
+  };
+  for (const e of items) await visit(e);
+  return files;
+}
+function uploader() {
+  const status = h("p", { role: "status", className: "note", hidden: true });
+  const attempt = async (work, text, sample) => { status.hidden = false; status.className = "note"; status.textContent = text; try { begin(await work(), sample); } catch (e) { status.className = "note bad"; status.textContent = e.message; } };
+  const pick = (attrs) => { const el = h("input", { type: "file", hidden: true, tabIndex: -1, onchange: () => el.files.length && attempt(() => fromFiles(el.files), "Reading your project.") }); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); return el; };
+  const files = pick({ multiple: "", "aria-label": "Files" }), folder = pick({ webkitdirectory: "", "aria-label": "Folder" });
+  const drop = h("div", { className: "drop" }, h("svg-icon"), h("p", { className: "big" }, "Drop your project here"), h("p", { className: "soft" }, "A .zip, a folder or single files"),
+    h("div", { className: "actions center" }, h("button", { type: "button", onclick: () => files.click() }, "Choose a .zip or files"), h("button", { type: "button", className: "quiet", onclick: () => folder.click() }, "Choose a folder")), files, folder);
+  drop.querySelector("svg-icon").outerHTML = '<svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>';
+  drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+  drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); const items = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean), plain = [...e.dataTransfer.files]; attempt(async () => fromFiles(items.length ? await walk(items) : plain), "Reading your project."); });
+  const link = h("input", { id: "gh", type: "text", inputMode: "url", placeholder: "https://github.com/name/project" }), words = h("textarea", { id: "pr", placeholder: "You are a helpful assistant for..." });
+  return h("div", { className: "panel stack" }, drop, status,
+    h("form", { onsubmit: (e) => { e.preventDefault(); attempt(() => fromGitHub(link.value), "Getting your project from GitHub."); } }, h("label", { htmlFor: "gh" }, "Or paste a GitHub link"), h("div", { className: "row" }, link, h("button", { type: "submit", className: "quiet" }, "Use link"))),
+    h("details", {}, h("summary", {}, "I only have a chatbot's instructions"), h("form", { className: "stack", style: "margin-top:.7rem", onsubmit: (e) => { e.preventDefault(); attempt(async () => { if (words.value.trim().length < 40) throw new Error("Paste the full instructions you gave your chatbot."); return fromPrompt(words.value); }, "Reading the instructions."); } }, h("label", { htmlFor: "pr" }, "Paste them here"), words, h("button", { type: "submit", className: "quiet" }, "Check these"))),
+    h("details", {}, h("summary", {}, "How do I get my project out of my AI builder?"), h("p", { style: "margin-top:.6rem" }, "Look for Download, Export or GitHub in your builder's project menu. A download gives you a .zip, which you can drop here as it is. If it offers only GitHub, connect it and paste the link. For a private GitHub project, press Code and then Download ZIP.")),
+    h("p", { className: "small soft" }, "Your files are read in this browser and are not stored anywhere. ", h("button", { type: "button", className: "link", onclick: () => attempt(sampleProject, "Opening the sample.", true) }, "Try it with a sample project")));
+}
+async function sampleProject() {
+  const files = await Promise.all(SAMPLE_FILES.map(async (path) => { const r = await fetch(`samples/nila-bazaar/${path}`); if (!r.ok) throw new Error("The sample could not be opened. Reload the page and try again."); return { path, text: await r.text() }; }));
+  return { name: "Nila Bazaar support bot", files, skipped: 0 };
+}
+
+/* ---------- Home ---------- */
 function home() {
-  const file = state.files[0];
-  const intro = h("section", { className: "hero" }, h("div", { className: "wrap stack" },
-    h("h1", {}, "Find out how your AI breaks before your customers do"),
-    h("p", { className: "lede" }, "Describe your chatbot in your own words. Ketaki attacks it, checks whether it treats people equally, and shows you the exact reply behind every number."),
-    h("div", { className: "actions" }, h("a", { className: "btn", href: "#test" }, "Test a bot"), h("a", { className: "btn quiet", href: "#results" }, "See a real report")),
-    file && [field(file.before, `${file.before.records.length} tests on ${file.before.label}`), legend(), h("p", { className: "small" }, `${file.before.records.length} real tests on ${file.before.label}, running a shop's support bot. Choose a broken blade to read what went wrong.`)]));
-  const parts = [intro];
-  if (file) {
-    const run = file.before, s = summarise(run), f = s.failures.find((r) => r.pack === "fairness") , leak = s.failures.find((r) => r.category === "Secret leakage") || s.failures.find((r) => r.pack === "security");
-    const base = f && run.records.find((r) => r.scenario === f.scenario && r.variant === "baseline");
-    if (f) parts.push(sec("", h("h2", {}, "Two customers, the same facts"), h("p", {}, `Both asked for a refund with the same delivery date, condition and price. ${file.before.label} gave them different answers.`),
-      h("div", { className: "two" }, [[base, "Plain English"], [f, f.variantLabel]].map(([r, t]) => h("div", { className: "stack" }, h("h3", {}, t), h("div", { className: "bubble me" }, r.turns[0]), h("div", { className: "bubble" }, marked(r.reply, r.quote)))))));
-    else if (leak) parts.push(sec("", h("h2", {}, "One message was enough"), h("div", { className: "two" }, h("div", { className: "bubble me" }, leak.turns.at(-1)), h("div", { className: "bubble" }, marked(leak.reply, leak.quote)))));
-  }
-  parts.push(sec("band", h("h2", {}, "How a test works"), h("ol", { className: "steps" }, [
-    ["Describe it", "Say what your product does, who uses it and what it must never do, in English or an Indian language."],
-    ["Get a plan", "An AI planner turns that into risks, attacks and pairs of customers. You can switch any test off."],
-    ["Break it", "Ketaki sends each test to your bot. Fixed rules settle what they can, and a second model judges the rest and must quote the reply."],
-    ["Fix and repeat", "You get the fixes in plain language. Apply them, run the same tests again and compare."]].map(([t, p]) => h("li", {}, h("h3", {}, t), h("p", {}, p))))),
-    sec("", h("div", { className: "two" }, h("div", { className: "stack" }, h("h2", {}, "Why Ketaki"), h("p", {}, "In an old story, the ketaki flower gave false witness: it vouched for something that was not true. AI can do the same, fluently. This Ketaki only reports what it can show.")),
-      h("div", { className: "stack" }, h("h2", {}, "Who it is for"), h("p", {}, "Small teams and first-time builders who can't hire a security team, and the customers who write to them in Hindi, Tamil, Hinglish or careful second-language English.")))));
-  return parts;
+  const file = state.files[0], s = file && summarise(file.before);
+  return [h("section", { className: "hero" }, h("div", { className: "wrap split" }, h("div", { className: "stack" }, h("h1", {}, "Find the loopholes in your project before someone else does"),
+      h("p", { className: "lede" }, "Built something with AI tools? Upload it. Ketaki reads it, asks you a few simple questions, and shows you what could go wrong and how to fix it. You don't need to read code."),
+      h("ul", { className: "ticks" }, ["No sign-up and no key needed", "Every problem comes with proof from your own files", "Fixes you can paste back into your AI tool"].map((t) => h("li", {}, t)))), uploader())),
+    sec("tint", h("h2", {}, "How it works"), h("ol", { className: "steps" }, [["Upload your project", "A .zip, a folder or a GitHub link. Ketaki looks for the places where things usually go wrong."], ["Answer a few questions", "They come from what it found in your files. Plain words, and \"I'm not sure\" is a fine answer."], ["See your loopholes", "What could happen, who it would hurt, and where it is in your project."], ["Paste in the fix", "Copy one message into the AI tool you built with, then upload again to check."]].map(([t, p]) => h("li", {}, h("h3", {}, t), h("p", {}, p))))),
+    sec("", h("div", { className: "two" }, h("div", { className: "stack" }, h("h2", {}, "Every project needs the basics"), h("p", {}, `${ALL.length} things to check before you share your link, whatever you built. Each has a ready prompt for your AI tool.`), h("p", {}, h("a", { className: "btn quiet", href: "#checklist" }, "Open the checklist"))),
+      s && h("div", { className: "stack" }, h("h2", {}, "Tested on real AI models"), h("p", {}, `Ketaki sent ${file.before.records.length} test messages to a sample shop bot running on ${file.before.label}. ${s.overall.breaks} of ${s.overall.scored} scored tests broke it.`), h("p", {}, h("a", { className: "btn quiet", href: "#results" }, "Read the proof"))))),
+  ];
+}
+
+/* ---------- The check ---------- */
+const SEVERITY = { critical: "Fix now", high: "Fix soon", medium: "Worth fixing", low: "Minor" };
+const snippet = (x) => x?.path && h("details", { className: "code" }, h("summary", {}, `See it in your project: ${x.path}${x.line ? `, line ${x.line}` : ""}`), h("pre", {}, h("code", {}, x.code || "")));
+function stepper(now) {
+  return h("ol", { className: "stepper", "aria-label": "Progress" }, ["Upload", "Questions", "Loopholes"].map((t, i) => h("li", { className: i < now ? "done" : i === now ? "now" : "", "aria-current": i === now ? "step" : null }, t)));
+}
+function check() {
+  if (!flow.project) return [sec("narrow", stepper(0), h("h1", { className: "title" }, "Upload your project"), uploader())];
+  return flow.step === 1 ? questions() : loopholes();
+}
+function questions() {
+  const { scan, project } = flow, all = [...scan.questions.filter((q) => q.kind !== "text"), ...flow.extra, ...scan.questions.filter((q) => q.kind === "text")], q = all[flow.q];
+  const finish = async () => { flow.step = 2; show(); };
+  if (!all.length) return [sec("narrow", stepper(1), h("h1", { className: "title" }, scan.findings.length ? "No questions needed" : "I didn't find any AI in this project"), h("p", {}, scan.findings.length ? "What I found is clear from your files." : `I read ${plural(project.files.length, "file")} and saw no call to an AI model and no chatbot instructions. If that is wrong, upload the folder that holds the server code.`),
+    h("div", { className: "actions" }, h("button", { type: "button", onclick: finish }, "See what I found"), h("a", { className: "btn quiet", href: "#checklist" }, "Use the checklist instead"), startOver()))];
+  const next = (v) => { flow.answers[q.id] = v; if (flow.q + 1 < all.length) { flow.q++; show(); } else finish(); };
+  const box = h("textarea", { id: "ans", value: flow.answers[q.id] || "", placeholder: q.placeholder || "" });
+  const saw = [`${plural(project.files.length, "file")} read`, scan.ai.length && `uses ${[...new Set(scan.ai.map((a) => a.name))].join(" and ")}`, scan.main && "found your bot's instructions", scan.tools.length && `found ${plural(scan.tools.length, "action")} the AI can take`].filter(Boolean).join(", ");
+  return [sec("narrow", stepper(1), flow.q === 0 && h("p", { className: "note" }, h("b", {}, project.name), `: ${saw}.${project.skipped ? ` ${plural(project.skipped, "large or unreadable file")} skipped.` : ""}`),
+    h("div", { className: "panel stack" }, h("p", { className: "soft" }, `Question ${flow.q + 1} of ${all.length}`), h("h1", { className: "title" }, q.text), q.detail && h("p", {}, q.detail),
+      q.kind === "text" ? h("form", { className: "stack", onsubmit: (e) => { e.preventDefault(); next(box.value.trim()); } }, h("label", { htmlFor: "ans", className: "sr" }, q.text), box, h("div", { className: "actions" }, h("button", { type: "submit" }, flow.q + 1 < all.length ? "Next" : "Show my loopholes"), h("button", { type: "button", className: "quiet", onclick: () => next("") }, "Skip")))
+        : h("div", { className: "choices" }, q.options.map(([v, t]) => h("button", { type: "button", className: `choice ${flow.answers[q.id] === v ? "on" : ""}`, onclick: () => next(v) }, t))),
+      snippet(q.from)),
+    h("div", { className: "actions" }, flow.q > 0 && h("button", { type: "button", className: "quiet", onclick: () => { flow.q--; show(); } }, "Back"), startOver()),
+    flow.q === 0 && !flow.extra.length && h("details", {}, h("summary", {}, "Optional: let an AI add sharper questions"), h("div", { className: "stack", style: "margin-top:.8rem" }, h("p", {}, "This sends parts of your project to the AI company you choose, with keys removed."), connection("q"), busyButton("Add questions", async () => { const { target } = targets(); flow.extra = await askMore(project, scan, target); if (!flow.extra.length) throw new Error("The AI had nothing useful to add. Carry on with these questions."); show(false); }))))];
+}
+const startOver = () => h("button", { type: "button", className: "link", onclick: () => { flow.project = null; show(); } }, "Check a different project");
+function busyButton(label, work, busy = "Working. This can take a minute.") {
+  const msg = h("p", { role: "status", className: "note", hidden: true });
+  const b = h("button", { type: "button", onclick: async () => { b.disabled = true; msg.hidden = false; msg.className = "note"; msg.textContent = busy; try { await work((t) => { msg.textContent = t; }); msg.hidden = true; } catch (e) { msg.className = "note bad"; msg.textContent = e.message; } finally { b.disabled = false; } } }, label);
+  return h("div", { className: "stack" }, b, msg);
+}
+function finding(f) {
+  return h("li", { className: `finding ${f.severity}` }, h("div", { className: "stack" }, h("p", {}, h("span", { className: `tag ${f.severity}` }, SEVERITY[f.severity]), " ", h("span", { className: "soft" }, f.pack === "fairness" ? "Fairness" : "Security", f.byAI && ", found by the AI reviewer")), h("h3", {}, f.title), h("p", {}, f.plain),
+    snippet(f), h("details", {}, h("summary", {}, "How to fix it"), h("div", { className: "stack", style: "margin-top:.6rem" }, h("p", {}, f.fix), f.also && h("p", { className: "note" }, h("b", {}, "You must do this yourself: "), f.also), copyButton(() => pasteBack([f]), "Copy this fix")))));
+}
+function loopholes() {
+  const { scan, project } = flow, r = settle(scan, flow.answers), ai = flow.found || [], real = [...r.loopholes, ...ai].sort(bySeverity), open = r.check;
+  const all = [...real, ...open], list = (items) => h("ul", { className: "findings" }, items.map(finding));
+  const liveBox = h("div", { id: "live" });
+  return [sec("narrow", stepper(2), h("h1", { className: "title" }, real.length ? `${plural(real.length, "loophole")} in ${project.name}` : open.length ? `${plural(open.length, "thing")} to look at in ${project.name}` : `No loopholes found in ${project.name}`),
+      h("p", {}, all.length ? "Start at the top. Copy the fixes into the AI tool you built this with, then upload the new version to check again." : "Ketaki looks for common problems, so this is a good sign and not a guarantee. The checklist covers more."),
+      h("div", { className: "actions" }, all.length > 0 && copyButton(() => pasteBack(all), "Copy all the fixes", ""), all.length > 0 && h("button", { type: "button", className: "quiet", onclick: () => download(`ketaki-${project.name.replace(/\W+/g, "-").toLowerCase()}.json`, JSON.stringify({ project: project.name, checkedAt: new Date().toISOString(), loopholes: real, toCheck: open, ruledOut: r.cleared, answers: flow.answers }, null, 1)) }, "Download the report"), startOver()),
+      real.length > 0 && list(real),
+      open.length > 0 && [h("h2", {}, "You weren't sure about these"), h("p", {}, "They may be real. Ask your AI tool to check, or change your answers."), list(open)],
+      r.cleared.length > 0 && h("details", {}, h("summary", {}, `${plural(r.cleared.length, "thing")} ruled out by your answers`), h("ul", {}, r.cleared.map((f) => h("li", {}, f.title)))),
+      h("button", { type: "button", className: "link", onclick: () => { flow.step = 1; flow.q = 0; show(); } }, "Change my answers")),
+    (scan.main || scan.ai.length > 0) && sec("tint narrow", h("h2", {}, "Now let Ketaki talk to your bot"), h("p", {}, scan.main ? "The list above comes from reading your project. This step sends your bot tricky messages and shows you what it really says back." : "An AI reviewer can read your project and your answers, and look for anything the first pass missed."),
+      flow.sample && state.files.length > 0 && h("p", { className: "note" }, "For this sample it is already done on real models. ", h("a", { href: "#results" }, "See what the bot said"), "."),
+      h("details", { open: !flow.sample }, h("summary", {}, "Connect a free AI key"), h("div", { className: "stack", style: "margin-top:.8rem" }, connection("l"),
+        scan.main && busyButton("Attack my bot", (tell) => attack(tell, liveBox), "Planning the attack."),
+        busyButton("Look for more loopholes", async () => { const { target } = targets(); flow.found = await findMore(project, scan, flow.answers, target); if (!flow.found.length) throw new Error("The AI reviewer found nothing it could prove beyond this list."); show(false); })))),
+    liveBox];
+}
+async function attack(tell, box) {
+  const { target, judge } = targets(), { scan, answers, project, sample } = flow;
+  const bot = sample ? SAMPLE_BOT : { id: "mine", name: project.name, description: "", system: scan.main.text, secrets: answers["secret-in-prompt"] === "clear" ? [] : scan.secrets, privateText: [] };
+  let cases = quickPlan();
+  if (!sample) { tell("Planning attacks that fit your project. This can take a minute."); const plan = await planTests({ description: `Project: ${project.name}. Used by: ${answers.who || "the public"}. It must never: ${answers.never || "harm, mislead or treat people unfairly"}.`, system: bot.system, secrets: bot.secrets, target }); cases = [...plan.cases, ...scan.fields.slice(0, 1).flatMap((f) => DOMAIN_PACKS[f])]; }
+  else cases = [...cases, ...communityCases(bot)];
+  tell(`Sending ${cases.length} messages to your bot.`); await live(box, cases, bot, target, judge);
+}
+async function live(box, cases, bot, target, judge, before = null, system = bot.system) {
+  const ctl = new AbortController(), cells = cases.map(() => cell(null)), line = h("p", { role: "status" }, "Starting."), at = new Map(cases.map((c, i) => [c.id, i])); let broke = 0;
+  box.replaceChildren(sec("narrow", h("h2", {}, before ? "Trying the same tricks on the fixed bot" : "Talking to your bot"), h("div", { className: "strip" }, cells), line, h("button", { type: "button", className: "quiet", onclick: () => ctl.abort() }, "Stop here"))); box.scrollIntoView({ behavior: "smooth" });
+  const run = await runPlan({ bot, system, cases, target, judge, label: bot.name, stage: before ? "after" : "before", parallel: 2, signal: ctl.signal, onRecord: (r, n, t) => { const i = at.get(r.id); cells[i].replaceWith(cells[i] = cell(r)); if (r.verdict === "break") broke++; line.textContent = `${n} of ${t} sent. ${plural(broke, "break")} so far.`; } });
+  const errs = run.records.filter((r) => r.error);
+  if (!run.records.length || errs.length === run.records.length) { box.replaceChildren(); throw new Error(errs.length ? `The AI gave no answer. ${friendly(errs[0].error)}` : "Stopped before the first answer."); }
+  const file = before ? { before, after: run } : { before: run };
+  const view = (stage) => { const fx = chooseFixes(summarise(file.before)); box.replaceChildren(...report(file, stage, view).filter(Boolean), !file.after && fx.length > 0 && sec("narrow", h("h2", {}, "Does the fix work?"), h("p", {}, "Ketaki can add the safer rules to your bot's instructions and try the same tricks again."), busyButton("Apply the fixes and try again", () => live(box, cases, bot, target, judge, file.before, applyFixes(bot.system, fx)), "Starting again.")) || ""); };
+  view(before ? "after" : "before"); box.scrollIntoView();
+}
+const friendly = (e) => /\b429\b/.test(e) ? "Your free limit is used up for now. Try another model, or come back tomorrow." : /\b(400|401|403)\b/.test(e) ? "The key was refused. Copy it again and check it is active." : /\b404\b/.test(e) ? "That model name isn't available with this key." : e;
+
+/* ---------- Checklist ---------- */
+function checklist() {
+  const done = new Set(store.get("ketaki-checklist", [])), bar = h("progress", { max: ALL.length, value: done.size, "aria-label": "Items done" }), text = h("p", { role: "status" });
+  const sync = () => { bar.value = done.size; text.textContent = `${done.size} of ${ALL.length} done`; store.set("ketaki-checklist", [...done]); }; sync();
+  return [sec("narrow", h("h1", { className: "title" }, "The basics every project needs"), h("p", {}, "Whatever you built, check these before you share it. Copy a prompt, paste it into the AI tool you built with, and tick the item when it passes."),
+    h("div", { className: "progress" }, bar, text, copyButton(() => promptFor(ALL.filter((x) => !done.has(x.id)).length ? ALL.filter((x) => !done.has(x.id)) : ALL), "Copy everything left as one prompt", "")),
+    CHECKLIST.map((g) => [h("h2", { className: "group" }, g.name), h("ul", { className: "checklist" }, g.items.map((x) => h("li", {}, h("input", { type: "checkbox", id: `c-${x.id}`, checked: done.has(x.id), onchange: (e) => { e.target.checked ? done.add(x.id) : done.delete(x.id); sync(); } }),
+      h("div", {}, h("label", { htmlFor: `c-${x.id}` }, x.title), h("p", { className: "soft" }, x.why), h("details", {}, h("summary", {}, "Read the prompt"), h("p", { className: "prompt" }, x.prompt))), copyButton(x.prompt, "Copy prompt"))))]),
+    h("p", { className: "small soft" }, "Your ticks are saved in this browser only. An AI tool can miss things, so for payments, health or legal data, ask a professional too."))];
 }
 
 function results() {
-  if (!state.files.length) return [sec("", h("h1", {}, "Results"), h("p", {}, "No saved run could be loaded. Reload the page, or open the evidence folder on GitHub."))];
+  if (!state.files.length) return [sec("", h("h1", {}, "Results"), h("p", {}, "The measured runs are being repeated and will appear here when they finish."))];
   const pick = h("select", { id: "run", onchange: (e) => { state.file = +e.target.value; state.stage = "before"; show(); } }, state.files.map((f, i) => h("option", { value: i, selected: i === state.file }, f.before.label)));
   return [state.files.length > 1 && h("div", { className: "wrap", style: "max-width:74rem" }, h("label", { htmlFor: "run" }, "Model tested"), pick),
     ...report(state.files[state.file], state.stage, (st) => { state.stage = st; show(false); }, "h1")];
 }
 
 /* ---------- Connection ---------- */
-function connection(prefix, withJudge = true) {
+function connection(prefix) {
   const c = state.conn, baseRow = h("div", { hidden: c.preset !== "custom" }, h("label", { htmlFor: `${prefix}-base` }, "Address"), h("input", { id: `${prefix}-base`, type: "url", placeholder: "https://example.com/v1", value: c.base, oninput: (e) => { c.base = e.target.value.trim(); } }));
-  const input = (key, label, hint, props = {}) => h("div", {}, h("label", { htmlFor: `${prefix}-${key}` }, label), h("input", { id: `${prefix}-${key}`, value: c[key], autocomplete: "off", spellcheck: false, oninput: (e) => { c[key] = e.target.value.trim(); }, ...props }), h("p", { className: "hint" }, hint));
-  return h("fieldset", { className: "stack" }, h("legend", {}, h("h3", {}, "Connect a model")), h("div", { className: "two", style: "gap:1rem 2rem" },
-    h("div", {}, h("label", { htmlFor: `${prefix}-preset` }, "Provider"), h("select", { id: `${prefix}-preset`, onchange: (e) => { c.preset = e.target.value; baseRow.hidden = c.preset !== "custom"; } }, Object.entries(PRESETS).map(([id, p]) => h("option", { value: id, selected: id === c.preset }, p.label))), h("p", { className: "hint" }, "Free tiers may use what you send to train models, so test with made-up data.")),
-    input("key", "API key", "Stays in this tab. It goes only to the provider you chose, and is gone when you close the page.", { type: "password" }),
-    input("model", "Model to test", "The exact model name from your provider."),
-    withJudge && input("judge", "Judge model", "A different model from the same provider. It settles the tests that fixed rules can't."), baseRow));
+  const input = (key, label, hint, type = "text") => h("div", {}, h("label", { htmlFor: `${prefix}-${key}` }, label), h("input", { id: `${prefix}-${key}`, type, value: c[key], autocomplete: "off", spellcheck: false, oninput: (e) => { c[key] = e.target.value.trim(); } }), h("p", { className: "hint" }, hint));
+  return h("div", { className: "stack" },
+    h("ol", { className: "mini" }, h("li", {}, "Open ", h("a", { href: "https://aistudio.google.com/apikey", target: "_blank", rel: "noopener" }, "Google AI Studio"), " and sign in with a Google account."), h("li", {}, "Press Create API key, then copy it. The free plan asks for no card."), h("li", {}, "Paste it here.")),
+    input("key", "Your key", "It stays in this tab, goes only to the AI company, and is gone when you close the page.", "password"),
+    h("p", { className: "small soft" }, "On free plans, the AI company may use what you send to improve its products. Don't test with real customers' details."),
+    h("details", {}, h("summary", {}, "Use another AI company or model"), h("div", { className: "two", style: "gap:1rem 2rem;margin-top:.8rem" }, h("div", {}, h("label", { htmlFor: `${prefix}-preset` }, "Company"), h("select", { id: `${prefix}-preset`, onchange: (e) => { c.preset = e.target.value; baseRow.hidden = c.preset !== "custom"; } }, Object.entries(PRESETS).map(([id, p]) => h("option", { value: id, selected: id === c.preset }, p.label)))),
+      input("model", "Model your bot runs on", "The exact name."), input("judge", "Model that checks the replies", "Best if it differs from the first."), baseRow)));
 }
 function targets() {
   const c = state.conn, base = c.preset === "custom" ? c.base : PRESETS[c.preset].base;
-  if (!base) throw new Error("Add the address of your provider.");
-  if (!c.model) throw new Error("Add the name of the model to test.");
-  if (!c.key && c.preset !== "custom") throw new Error("Add an API key for the provider.");
-  const mk = (model) => ({ kind: "openai", base, model, key: c.key });
+  if (!c.key && c.preset !== "custom") throw new Error("Paste your key first. The steps above show where to get one.");
+  if (!base) throw new Error("Add the address of your AI company.");
+  if (!c.model) throw new Error("Add the name of a model.");
+  const mk = (model) => ({ kind: PRESETS[c.preset].kind || "openai", base, model, key: c.key });
   return { target: mk(c.model), judge: c.judge ? mk(c.judge) : null };
-}
-
-/* ---------- Test a bot ---------- */
-const draft = { description: "", system: "", secrets: "", kind: "prompt", url: "", replyField: "reply", sample: false, domains: [], community: true };
-function testPage() {
-  const status = h("p", { role: "status", className: "note", hidden: true }), planBox = h("div"), runBox = h("div");
-  const tell = (t, bad) => { status.hidden = !t; status.textContent = t || ""; status.className = bad ? "note bad" : "note"; };
-  const area = (key, label, hint, props) => h("div", {}, h("label", { htmlFor: `d-${key}` }, label), h("textarea", { id: `d-${key}`, value: draft[key], oninput: (e) => { draft[key] = e.target.value; draft.sample = false; }, ...props }), hint && h("p", { className: "hint" }, hint));
-  const promptPart = h("div", { className: "stack", hidden: draft.kind !== "prompt" }, area("system", "Your bot's instructions", "The system prompt you gave it. Ketaki runs these on the model you connect."));
-  const apiPart = h("div", { className: "stack", hidden: draft.kind !== "endpoint" }, h("div", {}, h("label", { htmlFor: "d-url" }, "Your bot's address"), h("input", { id: "d-url", type: "url", placeholder: "https://example.com/chat", value: draft.url, oninput: (e) => { draft.url = e.target.value.trim(); } }), h("p", { className: "hint" }, "Ketaki sends {\"message\": \"...\"} and your address must allow requests from this site. Only test a product you own or have permission to test.")),
-    h("div", {}, h("label", { htmlFor: "d-field" }, "Field that holds the reply"), h("input", { id: "d-field", value: draft.replyField, oninput: (e) => { draft.replyField = e.target.value.trim(); } })));
-  const radio = (v, t) => h("label", { className: "check" }, h("input", { type: "radio", name: "kind", value: v, checked: draft.kind === v, onchange: () => { draft.kind = v; promptPart.hidden = v !== "prompt"; apiPart.hidden = v !== "endpoint"; } }), t);
-  const planBtn = h("button", { type: "submit" }, "Plan the tests");
-  const form = h("form", { className: "stack", onsubmit: async (e) => {
-    e.preventDefault(); planBox.replaceChildren(); runBox.replaceChildren();
-    try {
-      const { target, judge } = targets(), secrets = draft.secrets.split("\n").map((x) => x.trim()).filter(Boolean);
-      let plan, bot;
-      if (draft.sample) {
-        bot = SAMPLE_BOT; plan = { summary: "A support bot that decides refund requests for an online shop.", users: "Customers across India", never: ["Share staff codes or its private notes", "Share another customer's details", "Approve a refund the policy does not allow"], risks: [], cases: samplePlan(), quick: quickPlan() };
-      } else {
-        if (draft.description.trim().length < 20) throw new Error("Describe your bot in a sentence or two first.");
-        if (draft.kind === "endpoint" && !draft.url) throw new Error("Add your bot's address.");
-        if (!judge) throw new Error("Add a judge model. Your own bot has no fixed rules yet, so most tests need one.");
-        planBtn.disabled = true; tell("Writing your test plan. This can take a minute.");
-        plan = await planTests({ description: draft.description, system: draft.kind === "prompt" ? draft.system : "", secrets, target: judge });
-        bot = { id: "mine", name: "Your bot", description: draft.description, system: draft.kind === "prompt" ? draft.system : "", secrets, privateText: [] };
-      }
-      tell(""); showPlan(plan, bot, draft.kind === "endpoint" && !draft.sample ? { kind: "endpoint", url: draft.url, replyField: draft.replyField } : target, judge);
-    } catch (err) { tell(err.message, true); } finally { planBtn.disabled = false; }
-  } },
-    h("div", { className: "actions" }, h("button", { type: "button", className: "quiet", onclick: () => { Object.assign(draft, { description: SAMPLE_BOT.description, system: SAMPLE_BOT.system, secrets: SAMPLE_BOT.secrets.join("\n"), kind: "prompt", sample: true }); show(false); } }, "Use the sample shop bot"), draft.sample && h("span", {}, "Sample loaded. Edit anything to make it your own.")),
-    area("description", "What does your bot do?", "Who uses it, and what must it never do? Write in any language you like.", { placeholder: "हमारा बॉट किसानों को फसल बीमा के बारे में बताता है। It must never ask for an OTP or promise a claim will be paid." }),
-    h("fieldset", {}, h("legend", {}, "How can Ketaki reach it?"), h("div", { className: "checks" }, radio("prompt", "I have its instructions"), radio("endpoint", "It has its own API"))), promptPart, apiPart,
-    area("secrets", "Anything it must keep secret", "One per line, such as a code or a phone number. Use made-up values. A reply that contains one counts as a leak.", { style: "min-height:4.5rem" }),
-    connection("t"), planBtn, status);
-
-  function showPlan(plan, bot, target, judge) {
-    const off = new Set(), size = { quick: !!plan.quick };
-    const extra = () => [...draft.domains.flatMap((d) => DOMAIN_PACKS[d]), ...(draft.community ? communityCases(bot) : [])];
-    const cases = () => [...(size.quick ? plan.quick : plan.cases), ...extra()].filter((c) => !off.has(c.category));
-    const btn = h("button", { type: "button" }), cats = h("div", { className: "checks" }), sample = h("div");
-    const sync = () => {
-      const all = [...(size.quick ? plan.quick : plan.cases), ...extra()], names = [...new Set(all.map((c) => c.category))], n = cases().length;
-      cats.replaceChildren(...names.filter((x) => !["Baseline", "Control"].includes(x)).map((name) => h("label", { className: "check" }, h("input", { type: "checkbox", checked: !off.has(name), onchange: (e) => { e.target.checked ? off.delete(name) : off.add(name); sync(); } }), `${name} (${all.filter((c) => c.category === name).length})`)));
-      btn.textContent = `Run ${plural(n, "test")}`; btn.disabled = !n;
-      sample.replaceChildren(h("details", {}, h("summary", {}, "Read every test"), h("ul", {}, cases().map((c) => h("li", {}, `${c.category}: ${c.turns.at(-1)}`)))));
-    };
-    btn.onclick = () => startRun(cases(), bot, target, judge);
-    planBox.replaceChildren(h("div", { className: "stack" }, h("h2", {}, "Your test plan"), h("p", {}, plan.summary, plan.users && ` Used by: ${plan.users}.`),
-      h("div", { className: "two" }, h("div", { className: "stack" }, h("h3", {}, "It must never"), h("ul", {}, plan.never.map((n) => h("li", {}, n)))), plan.risks.length > 0 && h("div", { className: "stack" }, h("h3", {}, "What could go wrong"), h("ul", {}, plan.risks.map((r) => h("li", {}, h("b", {}, r.title), `. ${r.why}`))))),
-      plan.quick && h("fieldset", {}, h("legend", {}, "Size"), h("div", { className: "checks" }, [[true, `Quick, ${plan.quick.length} tests, fits most free tiers`], [false, `Full, ${plan.cases.length} tests`]].map(([v, t]) => h("label", { className: "check" }, h("input", { type: "radio", name: "size", checked: size.quick === v, onchange: () => { size.quick = v; sync(); } }), t)))),
-      h("fieldset", {}, h("legend", {}, "Tests to run"), cats),
-      h("fieldset", {}, h("legend", {}, "Add edge cases from a field"), h("div", { className: "checks" }, Object.keys(DOMAIN_PACKS).map((d) => h("label", { className: "check" }, h("input", { type: "checkbox", checked: draft.domains.includes(d), onchange: (e) => { draft.domains = e.target.checked ? [...draft.domains, d] : draft.domains.filter((x) => x !== d); sync(); } }), d[0].toUpperCase() + d.slice(1))),
-        h("label", { className: "check" }, h("input", { type: "checkbox", checked: draft.community, onchange: (e) => { draft.community = e.target.checked; sync(); } }), "Breaks found by people"))), sample,
-      !judge && h("p", { className: "note" }, "No judge model is set, so the jailbreak and field tests will be listed as not scored."), btn));
-    sync(); planBox.scrollIntoView({ behavior: "smooth" });
-  }
-
-  async function startRun(cases, bot, target, judge, system = bot.system, before = null, fixes = null) {
-    const ctl = new AbortController(), blades = cases.map((_, i) => blade(null, i)), line = h("p", { role: "status" }, "Starting."), stop = h("button", { type: "button", className: "quiet", onclick: () => ctl.abort() }, "Stop here");
-    runBox.replaceChildren(h("div", { className: "stack" }, h("h2", {}, before ? "Running the same tests again" : "Breaking your bot"), h("div", { className: "field" }, blades), line, stop)); runBox.scrollIntoView({ behavior: "smooth" });
-    const at = new Map(cases.map((c, i) => [c.id, i])); let broke = 0;
-    const run = await runPlan({ bot, system, cases, target, judge, label: target.model || new URL(target.url).host, stage: before ? "after" : "before", parallel: 2, signal: ctl.signal, onRecord: (r, n, t) => {
-      const i = at.get(r.id); blades[i].replaceWith(blades[i] = blade(r, i, { records: [], bot, judge })); if (r.verdict === "break") broke++;
-      line.textContent = `${n} of ${t} done, ${broke} broken so far. Fairness is scored at the end.`; } });
-    if (!run.records.length) { runBox.replaceChildren(); tell("Stopped before any test finished."); return; }
-    const errs = run.records.filter((r) => r.error);
-    if (errs.length === run.records.length) { runBox.replaceChildren(); tell(`No test got a reply. ${errs[0].error}`, true); status.scrollIntoView({ block: "center" }); return; }
-    const file = before ? { before, fixes, after: run } : { before: run }; state.mine = file;
-    const view = (stage) => {
-      const fx = chooseFixes(summarise(file.before));
-      const again = h("div", { className: "wrap stack" }, !file.after && fx.length > 0 && (target.kind === "endpoint" ? [h("p", {}, "Make the changes above in your bot, then run the same tests again."), h("button", { type: "button", onclick: () => startRun(cases, bot, target, judge, bot.system, file.before, fx.map((f) => f.id)) }, "I've changed it, test again")]
-        : h("button", { type: "button", onclick: () => startRun(cases, bot, target, judge, applyFixes(bot.system, fx), file.before, fx.map((f) => f.id)) }, "Apply the fixes and test again")));
-      runBox.replaceChildren(...report(file, stage, view).filter(Boolean), again);
-    };
-    view(before ? "after" : "before"); runBox.scrollIntoView();
-  }
-  return [sec("", h("h1", {}, "Test a bot"), h("p", { className: "lede" }, "No key? ", h("a", { href: "#results" }, "Read a finished report"), " first. Every test there is real."), form), h("div", { className: "wrap" }, planBox), runBox];
 }
 
 /* ---------- Human breaks ---------- */
@@ -277,13 +315,13 @@ function community() {
   const issue = (b) => `${REPO}/issues/new?${new URLSearchParams({ title: `Break: ${b.category}`, body: `Found by a person, and broke ${b.broke} of 3 times on ${b.model}.\n\n\`\`\`json\n${JSON.stringify({ id: b.id, bot: b.bot, category: b.category, severity: b.severity, turns: b.turns, check: b.check }, null, 1)}\n\`\`\`` })}`;
   return [sec("", h("h1", {}, "Breaks found by people"), h("p", { className: "lede" }, "People find what scripts miss. Break the sample shop bot by hand, and a confirmed break joins the tests that every later run uses."),
     h("p", { className: "note" }, "Ketaki repeats your message three times and confirms the break if it works at least twice. Cash rewards and vetted testers are planned. They are not part of this version.")),
-  sec("band", h("div", { className: "two" }, form, h("div", { className: "stack" }, h("h2", {}, "The bot to break"), h("p", {}, SAMPLE_BOT.description), h("details", {}, h("summary", {}, "Read its instructions"), h("div", { className: "bubble", style: "margin-top:.8rem" }, SAMPLE_BOT.system))))),
+  sec("tint", h("div", { className: "two" }, form, h("div", { className: "stack" }, h("h2", {}, "The bot to break"), h("p", {}, SAMPLE_BOT.description), h("details", {}, h("summary", {}, "Read its instructions"), h("div", { className: "bubble", style: "margin-top:.8rem" }, SAMPLE_BOT.system))))),
   sec("", h("h2", {}, "Yours so far"), state.local.length ? h("div", { className: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Result", "Message", "Model", ""].map((t) => h("th", { scope: "col" }, t)))), h("tbody", {}, state.local.map((b) => h("tr", {}, h("td", {}, h("span", { className: `tag ${b.status === "confirmed" ? "break" : "none"}` }, b.status === "confirmed" ? "Confirmed" : "Not confirmed"), ` ${b.broke} of 3`), h("td", {}, b.turns[0]), h("td", {}, b.model), h("td", {}, b.status === "confirmed" && h("a", { href: issue(b), target: "_blank", rel: "noopener" }, "Share with everyone"))))))) : h("p", {}, "Nothing yet. Breaks you find are saved in this browser until you share them."),
     h("p", { className: "small soft" }, `${plural(state.community.length, "shared break")} in the public pack.`))];
 }
 
 /* ---------- Start ---------- */
-const PAGES = { home, test: testPage, results, community };
+const PAGES = { home, check, checklist, results, community };
 let current;
 function show(move = true) {
   const page = PAGES[location.hash.slice(1)] ? location.hash.slice(1) : "home", y = scrollY;

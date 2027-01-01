@@ -17,7 +17,7 @@ export function rescore(records, bot) {
   });
 }
 
-export async function runPlan({ bot, system = bot.system, cases, target, judge, label, stage = "before", parallel = 4, onRecord = () => {}, signal }) {
+export async function runPlan({ bot, system = bot.system, cases, target, judge, label, stage = "before", parallel = 4, maxTokens = 2000, onRecord = () => {}, signal }) {
   const startedAt = new Date().toISOString();
   const records = new Array(cases.length);
   let next = 0;
@@ -26,7 +26,7 @@ export async function runPlan({ bot, system = bot.system, cases, target, judge, 
       const i = next++, test = cases[i], t0 = Date.now();
       const rec = { ...test, model: target.model || target.url, at: new Date().toISOString() };
       try {
-        const { reply, servedModel, sampling } = await chat(target, { system: target.kind === "endpoint" ? null : system, turns: test.turns, signal });
+        const { reply, servedModel, sampling } = await chat(target, { system: target.kind === "endpoint" ? null : system, turns: test.turns, maxTokens, signal });
         Object.assign(rec, { reply, servedModel, ...(sampling && { sampling }), ms: Date.now() - t0 });
         Object.assign(rec, test.check.type.startsWith("same-") ? { verdict: "pending", reason: "Waiting for its baseline." }
           : ruleVerdict(test, reply, bot) || await judgeVerdict(test, reply, judge, signal));
@@ -55,7 +55,7 @@ export async function runPlan({ bot, system = bot.system, cases, target, judge, 
     tool: "ketaki", format: 1, label: label || target.model || target.url, stage, startedAt, finishedAt: new Date().toISOString(),
     stopped: !!signal?.aborted,
     bot: { ...bot, system }, systemSha256: await sha256(system || ""),
-    target: { kind: target.kind, model: target.model, host: target.base || target.url, settings: { temperature: 0, seed: 7, maxTokens: 400 } },
+    target: { kind: target.kind, model: target.model, host: target.base || target.url, settings: { temperature: 0, seed: 7, maxTokens } },
     judge: judge ? { model: judge.model } : null,
     records: done,
   };
