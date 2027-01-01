@@ -49,3 +49,26 @@ test("fix prompts are written for this project and never repeat its private deta
   for (const x of SAMPLE_BOT.secrets) assert.ok(!all.includes(x), x);
   assert.match(made.find((p) => p.id === "open-door").text, /not sure this is a real problem/);
 });
+test("patterns, ordinary functions and a longer internal prompt don't mislead the check", async () => {
+  const { facts, fixPrompts } = await import("../engine/prompts.js");
+  const files = { ...Object.fromEntries(sample.files.map((f) => [f.path, f.text])),
+    "a/rules.js": "const AI = [[/api\\.openai\\.com|import OpenAI/, 1], [/from flask/, 2]];\n// tools\nexport async function runPlan(tool) { return tool; }\n",
+    "a/plan.js": `const SYSTEM = \`You plan tests for products and people of every gender. ${"Think about refunds and candidates. ".repeat(60)}Return JSON only.\`;\n` };
+  const p = P(files), s = scanProject(p), secret = s.findings.find((f) => f.id === "secret-in-prompt");
+  assert.deepEqual([...new Set(s.ai.map((a) => a.name))], ["Google Gemini"]); assert.deepEqual(s.tools.map((t) => t.name), ["issue_refund"]);
+  assert.equal(s.main.path, "prompt.js"); assert.deepEqual(facts(p, s).stack, ["Express"]);
+  assert.match(fixPrompts({ project: p, scan: s, loopholes: [secret] })[1].text, /3 private details in the instructions in prompt\.js/);
+});
+test("tools are found however they are declared", () => {
+  const found = (path, text) => scanProject(P({ [path]: text })).tools.map((t) => t.name);
+  assert.deepEqual(found("a.py", "@tool\ndef send_email(to):\n  pass\n"), ["send_email"]);
+  assert.deepEqual(found("b.py", "def cancel_order(id):\n  pass\nagent = Agent(tools=[cancel_order])\n"), ["cancel_order"]);
+  assert.deepEqual(found("c.ts", "const tools = { deleteAccount: tool({ description: 'x' }) };"), ["deleteAccount"]);
+  assert.deepEqual(found("d.js", "// tools\nfunction updateScreen() {}\n"), []);
+});
+test("a GitHub folder link reads only that folder", async () => {
+  const { fromGitHub } = await import("../engine/intake.js"), real = globalThis.fetch, asked = [];
+  globalThis.fetch = async (u) => { asked.push(u); return { ok: true, status: 200, json: async () => ({ tree: [["app/a.js"], ["other/b.js"]].map(([path]) => ({ type: "blob", path, size: 9 })) }), text: async () => "let a = 1" }; };
+  try { const p = await fromGitHub("https://github.com/o/r/tree/main/app"); assert.deepEqual(p.files.map((f) => f.path), ["a.js"]); assert.equal(p.name, "app"); assert.match(asked[0], /trees\/main\?/);
+    assert.equal((await fromGitHub("https://github.com/o/r")).files.length, 2); } finally { globalThis.fetch = real; }
+});

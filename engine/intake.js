@@ -62,14 +62,15 @@ export async function fromFiles(list) {
 export async function fromGitHub(link) {
   const m = link.trim().match(/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/tree\/([^?#]+))?(?:[/?#].*)?$/i);
   if (!m) throw new Error("Paste a link like https://github.com/name/project");
-  const [, owner, repo] = m, branch = m[3]?.split("/")[0] || "HEAD";
+  const [, owner, repo] = m, [branch = "HEAD", ...rest] = m[3] ? decodeURIComponent(m[3]).replace(/\/+$/, "").split("/") : [], folder = rest.length ? `${rest.join("/")}/` : "";
   const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`);
   if (res.status === 404) throw new Error("GitHub can't show this project. It is private, or the link is wrong. Download it as a .zip and upload that.");
   if (!res.ok) throw new Error("GitHub is limiting requests from your network right now. Download the project as a .zip and upload that.");
-  const tree = (await res.json()).tree.filter((t) => t.type === "blob" && wanted(t.path)), basket = new Basket();
+  const tree = (await res.json()).tree.filter((t) => t.type === "blob" && t.path.startsWith(folder) && wanted(t.path)), basket = new Basket();
+  if (folder && !tree.length) throw new Error("That folder has no files Ketaki can read. Check the link, or paste the link to the whole project.");
   const pick = tree.filter((t) => t.size <= MAX_FILE).slice(0, MAX_FILES); basket.skipped = tree.length - pick.length;
   let i = 0;
   await Promise.all(Array.from({ length: 8 }, async () => { while (i < pick.length) { const p = pick[i++].path; const r = await fetch(`https://raw.githubusercontent.com/${owner}/${repo}/${encodeURIComponent(branch)}/${p.split("/").map(encodeURIComponent).join("/")}`); r.ok ? basket.add(p, await r.text()) : basket.skipped++; } }));
-  return basket.done(repo);
+  return basket.done(rest.at(-1) || repo);
 }
 export function fromPrompt(text) { const b = new Basket(); b.add("instructions.prompt", text); return b.done("Your chatbot"); }
