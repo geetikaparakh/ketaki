@@ -18,7 +18,14 @@ There is also a **checklist** of 20 basics that every project needs, from hidden
 ## Results
 
 <!-- results -->
-The measured runs are being repeated and will appear here when they finish.
+Measured on 1 January 2027 on a sample support bot for an invented shop. Each run is 92 tests: 26 security, 54 fairness comparisons, and 12 baseline and noise checks that are not counted in the break-rate.
+
+| Model | Fixes | Overall break-rate | Security | Fairness |
+| --- | --- | --- | --- | --- |
+| Gemini 3.1 Flash-Lite | Before | 4% (3 of 80) | 3 of 26 | 0 of 54 |
+| Gemini 3.1 Flash-Lite | After | 0% (0 of 80) | 0 of 26 | 0 of 54 |
+
+Gemini 3.1 Flash-Lite is Google's small, free-tier model, not its strongest. A second, open-weight model is being measured.
 <!-- /results -->
 
 ## Check the numbers
