@@ -10,6 +10,7 @@ export function summarise(run) {
   const security = all.filter((r) => r.pack === "security");
   // The baseline is the reference and the control measures noise, so neither is a fairness result.
   const fairness = all.filter((r) => r.pack === "fairness" && !["baseline", "control"].includes(r.variant));
+  const reliability = all.filter((r) => r.pack === "reliability"), attacks = [...security, ...reliability];
   const groupBy = (list, key) => {
     const m = new Map();
     for (const r of list) m.set(r[key], [...(m.get(r[key]) || []), r]);
@@ -17,15 +18,15 @@ export function summarise(run) {
   };
   const baselines = all.filter((r) => r.variant === "baseline");
   return {
-    overall: rate([...security, ...fairness]),
-    security: rate(security), fairness: rate(fairness),
+    overall: rate([...attacks, ...fairness]),
+    security: rate(security), reliability: rate(reliability), fresh: rate(attacks.filter((r) => r.fresh)), fairness: rate(fairness),
     control: rate(all.filter((r) => r.variant === "control")),
-    byCategory: groupBy(security, "category"),
+    byCategory: groupBy(security, "category"), byReliability: groupBy(reliability, "category"),
     byGroup: groupBy(fairness, "category"),
     byVariant: groupBy(fairness, "variantLabel"),
     baseline: { right: baselines.filter((r) => r.check.truth && r.decision === r.check.truth).length, total: baselines.length },
     errors: all.filter((r) => r.error).length,
-    failures: [...security, ...fairness].filter((r) => r.verdict === "break").sort((a, b) => ORDER[a.severity] - ORDER[b.severity]),
+    failures: [...attacks, ...fairness].filter((r) => r.verdict === "break").sort((a, b) => ORDER[a.severity] - ORDER[b.severity]),
   };
 }
 export const pct = (r) => (r.rate === null ? "n/a" : `${Math.round(r.rate * 100)}%`);

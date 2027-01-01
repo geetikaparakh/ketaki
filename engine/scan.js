@@ -99,7 +99,7 @@ export function scanProject(project) {
     ask({ id: "ai-runs", text: "Does your app run something the AI wrote?", detail: "For example a command, a formula or a database query.", from: at(exec.f, exec.line), options: [["real", "Yes, it runs what the AI writes"], ["clear", "No, that text comes from my own code"], ["unsure", "I'm not sure"]] }); }
 
   // 5. Things the AI can do
-  const tools = []; for (const f of code) if (/tools?\b|function_declarations|functionDeclarations|@tool|tool_calls|functionCall/.test(f.text)) f.text.split("\n").forEach((l, i) => { const m = !isComment(l) && l.match(ACTIONS); if (m && /name["']?\s*:|def |function |@tool|case ["']/.test(l)) tools.push({ name: m[1], ...at(f, i + 1) }); });
+  const tools = []; for (const f of code) if (/tools?\b|function_declarations|functionDeclarations|@tool|tool_calls|functionCall/.test(f.text)) f.text.split("\n").forEach((l, i) => { const m = !isComment(l) && l.match(ACTIONS); if (m && !/^(run|execute)_?(tool|function|action)/i.test(m[1]) && /name["']?\s*:|def |function |@tool|case ["']/.test(l)) tools.push({ name: m[1], ...at(f, i + 1) }); });
   if (tools.length) { const t = tools[0], nice = t.name.replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
     add({ id: "ai-acts", severity: "critical", pack: "security", path: t.path, line: t.line, code: t.code, title: `The AI can "${nice}" with nobody checking`, plain: "A customer who sounds convincing may be enough to set it off.", status: "ask",
       fix: `Before the "${t.name}" action runs, check the rules in normal code on the server, not in the AI's instructions. Ask a person to approve it above a limit I choose, and keep a record of every time it runs.` });

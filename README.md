@@ -10,10 +10,10 @@ Built for *Break the Machine: Stress-Testing GenAI* (AnitaB.org India). Made for
 
 1. **Upload your project.** A .zip, a folder, single files, a public GitHub link, or just the instructions you gave your chatbot. Files are read in your browser. There is no account, and you need no key for this part.
 2. **Answer a few questions.** Ketaki asks about what it found in your project, such as "Your AI can issue a refund by itself. Does a person check first?" Your answers decide what counts as a loophole.
-3. **See the loopholes.** Each one shows the file and line, what could go wrong in plain words, and a fix to paste back into your AI tool.
+3. **See the loopholes.** Each one shows the file and line, and what could go wrong in plain words. One button then writes fix prompts for your own project, using its files, its tools and your answers. Paste them into your AI tool in order.
 4. **Attack it for real (optional).** With a free Gemini key, Ketaki sends security and fairness attacks to a live model that runs your chatbot's instructions, shows every reply, adds the fixes and runs the same tests again.
 
-There is also a **checklist** of 20 basics that every project needs, from hidden keys to working on a phone. Each item has a prompt you can paste into your AI tool.
+There is also a **checklist** of 34 basics that every project needs, from hidden keys to working on a phone. Each item has a prompt you can paste into your AI tool.
 
 ## Results
 

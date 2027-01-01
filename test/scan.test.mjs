@@ -40,3 +40,12 @@ test("a zip is read, its junk skipped and its top folder dropped", async () => {
   assert.deepEqual(p.files, [{ path: "app.js", text: "let a = 1;" }, { path: "b/c.py", text: "print(1)" }]); assert.equal(p.name, "shop");
   await assert.rejects(fromFiles([new File(["not a zip"], "x.zip")]), /could not be opened/);
 });
+test("fix prompts are written for this project and never repeat its private details", async () => {
+  const { fixPrompts } = await import("../engine/prompts.js");
+  const s = scanProject(sample), answers = { "ai-acts": "real", "secret-in-prompt": "real", "open-door": "unsure", never: "leak an address", who: "older shoppers" }, r = settle(s, answers);
+  const made = fixPrompts({ project: { ...sample, name: "Nila" }, scan: s, answers, loopholes: r.loopholes, check: r.check }), all = made.map((p) => p.text).join("\n");
+  assert.equal(made.length, r.loopholes.length + r.check.length + 2);
+  for (const w of ["Nila", "issue_refund", "prompt.js", "older shoppers", "leak an address"]) assert.ok(all.includes(w), w);
+  for (const x of SAMPLE_BOT.secrets) assert.ok(!all.includes(x), x);
+  assert.match(made.find((p) => p.id === "open-door").text, /not sure this is a real problem/);
+});

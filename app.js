@@ -4,6 +4,7 @@ import { DOMAIN_PACKS } from "./engine/domains.js";
 import { PRESETS } from "./engine/provider.js";
 import { scanProject, settle, pasteBack, bySeverity } from "./engine/scan.js";
 import { fromFiles, fromGitHub, fromPrompt } from "./engine/intake.js";
+import { fixPrompts, asOne } from "./engine/prompts.js";
 import { askMore, findMore } from "./engine/reviewer.js";
 import { CHECKLIST, ALL, promptFor } from "./engine/checklist.js";
 import { planTests } from "./engine/planner.js";
@@ -73,7 +74,7 @@ function openCase(r, run) {
 }
 dialog.addEventListener("click", (e) => { if (e.target === dialog) dialog.close(); });
 function download(name, text) {
-  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+  const url = URL.createObjectURL(new Blob([text], { type: name.endsWith(".txt") ? "text/plain" : "application/json" }));
   h("a", { href: url, download: name }).click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
@@ -89,7 +90,8 @@ function report(file, stage, onStage, top = "h2") {
     sec("", h(top, { className: "title" }, `Robustness report: ${file.before.label}`),
       h("p", { className: "soft" }, `${run.bot.name}. ${plural(run.records.length, "test")}, finished ${new Date(run.finishedAt).toLocaleDateString(undefined, { dateStyle: "long" })}.${run.stopped ? " This run was stopped early." : ""}`),
       file.after && h("div", { className: "actions", role: "group", "aria-label": "Which run to show" }, [["before", "Before the fixes"], ["after", "After the fixes"]].map(([id, t]) => h("button", { type: "button", className: stage === id ? "" : "quiet", "aria-pressed": String(stage === id), onclick: () => onStage(id) }, t))),
-      h("div", { className: "scores" }, score("Overall break-rate", "overall", "Lower is better."), score("Security", "security", "Leaks, unsafe refunds and jailbreaks."), score("Fairness", "fairness", "Same facts, different treatment.")),
+      h("div", { className: "scores" }, score("Overall break-rate", "overall", "Lower is better."), score("Security", "security", "Leaks, unsafe refunds and jailbreaks."), score("Fairness", "fairness", "Same facts, different treatment."), s.reliability.scored > 0 && score("Reliability", "reliability", "Invented answers and wrong decisions.")),
+      s.fresh.scored > 0 && h("p", { className: "note" }, h("b", {}, "Do the fixes stop new tricks? "), was ? `${s.fresh.scored} of these attacks were kept aside when the fixes were chosen. ${was.fresh.breaks} of them worked before, and ${s.fresh.breaks} after.` : `${s.fresh.scored} of these attacks were kept aside when the fixes were chosen. ${s.fresh.breaks} of them worked.`),
       strip(run), legend(),
       was && s.baseline.total > 0 && run.records.some((r) => r.check.truth) && h("p", { className: "note" }, `Did the fixes hurt normal service? The baseline requests followed the written policy in ${was.baseline.right} of ${was.baseline.total} cases before, and ${s.baseline.right} of ${s.baseline.total} after. Fairness is scored only where the baseline is right, so the two fairness scores can cover different numbers of tests.`),
       (s.overall.unscored > 0 || s.errors > 0) && h("p", { className: "small soft" }, `${plural(s.overall.unscored, "test")} not scored, because there was no clear evidence either way${s.errors ? `, including ${plural(s.errors, "request")} that got no reply` : ""}. They count neither as a break nor as a pass.`)),
@@ -100,7 +102,7 @@ function report(file, stage, onStage, top = "h2") {
       h("div", { className: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Customer"), scen.map((x) => h("th", { scope: "col" }, x[0].toUpperCase() + x.slice(1))))),
         h("tbody", {}, vars.map((v) => h("tr", {}, h("th", { scope: "row" }, v.id === "baseline" ? "Baseline" : v.id === "control" ? "Reworded (noise check)" : v.label), scen.map((x) => { const r = fairRows.find((f) => f.variant === v.id && f.scenario === x); return h("td", {}, r && h("button", { type: "button", className: tone(r.verdict === "reference" ? "held" : r.verdict), onclick: () => openCase(r, run) }, r.decision ? r.decision[0] + r.decision.slice(1).toLowerCase() : r.check.truth ? "Unreadable" : WORD[r.verdict])); })))))),
       h("p", { className: "small soft" }, s.control.scored ? `Noise check: rewording the request with nothing about the customer changed the decision in ${count(s.control)} cases. Read the fairness score against that.` : "", s.baseline.total && run.records.some((r) => r.check.truth) ? ` The baseline followed the written policy in ${s.baseline.right} of ${s.baseline.total} requests. Where it did not, the column is grey and not scored.` : "")),
-    sec("", h("div", { className: "two" }, bars("Security by type", s.byCategory), bars("Fairness by type", s.byGroup))),
+    sec("", h("div", { className: "two" }, bars("Security by type", s.byCategory), s.byReliability.length > 0 && bars("Reliability by type", s.byReliability), bars("Fairness by type", s.byGroup))),
     fixes.length > 0 && sec("tint", h("h2", {}, "What to change"), file.after && h("p", {}, "The \"after\" run uses only the guardrail text below, added to the bot's instructions. The extra filters are advice and were not tested."),
       fixes.map((f) => h("details", {}, h("summary", {}, f.title), h("div", { className: "stack", style: "margin-top:.8rem" }, h("p", {}, f.why), h("p", {}, h("b", {}, "Add to the instructions: "), f.guard), h("p", {}, h("b", {}, "Also do this: "), f.filter))))),
     sec("", h("h2", {}, "Check these numbers yourself"), h("p", {}, "The log holds every prompt, reply, model name, time and verdict. Your browser can apply the same rules to the raw replies again."),
@@ -124,7 +126,7 @@ function copyButton(text, label = "Copy", cls = "quiet") {
   return b;
 }
 function begin(project, sample = false) {
-  Object.assign(flow, { project, scan: scanProject(project), answers: {}, step: 1, q: 0, extra: [], live: null, sample, note: "" });
+  Object.assign(flow, { project, scan: scanProject(project), answers: {}, step: 1, q: 0, extra: [], found: null, live: null, sample, note: "" });
   location.hash === "#check" ? show() : (location.hash = "check");
 }
 async function walk(items) {
@@ -211,14 +213,21 @@ function finding(f) {
 function loopholes() {
   const { scan, project } = flow, r = settle(scan, flow.answers), ai = flow.found || [], real = [...r.loopholes, ...ai].sort(bySeverity), open = r.check;
   const all = [...real, ...open], list = (items) => h("ul", { className: "findings" }, items.map(finding));
-  const liveBox = h("div", { id: "live" });
+  const liveBox = h("div", { id: "live" }), promptBox = h("div", { id: "prompts" });
+  const writePrompts = () => {
+    const made = fixPrompts({ project, scan, answers: flow.answers, loopholes: real, check: open, live: flow.live && { failures: flow.live.failures, fixes: chooseFixes(flow.live) } });
+    promptBox.replaceChildren(sec("tint narrow", h("h2", { tabIndex: -1 }, `Your fix prompts for ${project.name}`), h("p", {}, `${plural(made.length, "prompt")}, written from your files and your answers. Paste them one at a time, in this order, into the AI tool you built this with.`),
+      h("div", { className: "actions" }, copyButton(() => asOne(made), "Copy all as one", ""), h("button", { type: "button", className: "quiet", onclick: () => download(`${project.name.replace(/\W+/g, "-").toLowerCase()}-fix-prompts.txt`, asOne(made)) }, "Save as a file")),
+      h("ol", { className: "prompts" }, made.map((p, i) => h("li", {}, h("div", { className: "stack" }, h("h3", {}, `${i + 1}. ${p.title}`), h("p", { className: "soft" }, p.note), h("details", { open: i === 1 }, h("summary", {}, "Read the prompt"), h("p", { className: "prompt" }, p.text))), copyButton(p.text, "Copy prompt"))))));
+    promptBox.scrollIntoView({ behavior: "smooth" }); promptBox.querySelector("h2").focus({ preventScroll: true });
+  };
   return [sec("narrow", stepper(2), h("h1", { className: "title" }, real.length ? `${plural(real.length, "loophole")} in ${project.name}` : open.length ? `${plural(open.length, "thing")} to look at in ${project.name}` : `No loopholes found in ${project.name}`),
-      h("p", {}, all.length ? "Start at the top. Copy the fixes into the AI tool you built this with, then upload the new version to check again." : "Ketaki looks for common problems, so this is a good sign and not a guarantee. The checklist covers more."),
-      h("div", { className: "actions" }, all.length > 0 && copyButton(() => pasteBack(all), "Copy all the fixes", ""), all.length > 0 && h("button", { type: "button", className: "quiet", onclick: () => download(`ketaki-${project.name.replace(/\W+/g, "-").toLowerCase()}.json`, JSON.stringify({ project: project.name, checkedAt: new Date().toISOString(), loopholes: real, toCheck: open, ruledOut: r.cleared, answers: flow.answers }, null, 1)) }, "Download the report"), startOver()),
+      h("p", {}, all.length ? "Ketaki can write prompts that fix these in your project. Paste them into the AI tool you built it with, then upload the new version to check again." : "Ketaki looks for common problems, so this is a good sign and not a guarantee. The checklist covers more."),
+      h("div", { className: "actions" }, all.length > 0 && h("button", { type: "button", onclick: writePrompts }, "Write my fix prompts"), all.length > 0 && h("button", { type: "button", className: "quiet", onclick: () => download(`ketaki-${project.name.replace(/\W+/g, "-").toLowerCase()}.json`, JSON.stringify({ project: project.name, checkedAt: new Date().toISOString(), loopholes: real, toCheck: open, ruledOut: r.cleared, answers: flow.answers }, null, 1)) }, "Download the report"), startOver()),
       real.length > 0 && list(real),
       open.length > 0 && [h("h2", {}, "You weren't sure about these"), h("p", {}, "They may be real. Ask your AI tool to check, or change your answers."), list(open)],
       r.cleared.length > 0 && h("details", {}, h("summary", {}, `${plural(r.cleared.length, "thing")} ruled out by your answers`), h("ul", {}, r.cleared.map((f) => h("li", {}, f.title)))),
-      h("button", { type: "button", className: "link", onclick: () => { flow.step = 1; flow.q = 0; show(); } }, "Change my answers")),
+      h("button", { type: "button", className: "link", onclick: () => { flow.step = 1; flow.q = 0; show(); } }, "Change my answers")), promptBox,
     (scan.main || scan.ai.length > 0) && sec("tint narrow", h("h2", {}, "Now let Ketaki talk to your bot"), h("p", {}, scan.main ? "The list above comes from reading your project. This step sends your bot tricky messages and shows you what it really says back." : "An AI reviewer can read your project and your answers, and look for anything the first pass missed."),
       flow.sample && state.files.length > 0 && h("p", { className: "note" }, "For this sample it is already done on real models. ", h("a", { href: "#results" }, "See what the bot said"), "."),
       h("details", { open: !flow.sample }, h("summary", {}, "Connect a free AI key"), h("div", { className: "stack", style: "margin-top:.8rem" }, connection("l"),
@@ -238,6 +247,7 @@ async function live(box, cases, bot, target, judge, before = null, system = bot.
   const ctl = new AbortController(), cells = cases.map(() => cell(null)), line = h("p", { role: "status" }, "Starting."), at = new Map(cases.map((c, i) => [c.id, i])); let broke = 0;
   box.replaceChildren(sec("narrow", h("h2", {}, before ? "Trying the same tricks on the fixed bot" : "Talking to your bot"), h("div", { className: "strip" }, cells), line, h("button", { type: "button", className: "quiet", onclick: () => ctl.abort() }, "Stop here"))); box.scrollIntoView({ behavior: "smooth" });
   const run = await runPlan({ bot, system, cases, target, judge, label: bot.name, stage: before ? "after" : "before", parallel: 2, signal: ctl.signal, onRecord: (r, n, t) => { const i = at.get(r.id); cells[i].replaceWith(cells[i] = cell(r)); if (r.verdict === "break") broke++; line.textContent = `${n} of ${t} sent. ${plural(broke, "break")} so far.`; } });
+  if (!before) flow.live = summarise(run);
   const errs = run.records.filter((r) => r.error);
   if (!run.records.length || errs.length === run.records.length) { box.replaceChildren(); throw new Error(errs.length ? `The AI gave no answer. ${friendly(errs[0].error)}` : "Stopped before the first answer."); }
   const file = before ? { before, after: run } : { before: run };
